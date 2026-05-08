@@ -1,0 +1,118 @@
+#include <SoftwareSerial.h>
+#include <TinyGPS++.h>
+
+// --- PIN DEFINITIONS ---
+const int trigPins[] = {9, 8, 6};   // Front, Left, Right
+const int echoPins[] = {10, 7, 5};
+const int motorPins[] = {2, 3, 4, 11}; 
+const int buzzerPin = 13; 
+
+SoftwareSerial gpsSerial(A0, A1); 
+SoftwareSerial gsmSerial(12, A2); 
+
+TinyGPSPlus gps;
+const int safeDistance = 20; 
+unsigned long lastSmsTime = 0;
+
+void setup() {
+  Serial.begin(9600);
+  gpsSerial.begin(9600);
+  gsmSerial.begin(9600);
+
+  for (int i = 0; i < 3; i++) {
+    pinMode(trigPins[i], OUTPUT);
+    pinMode(echoPins[i], INPUT);
+  }
+  for (int i = 0; i < 4; i++) pinMode(motorPins[i], OUTPUT);
+  pinMode(buzzerPin, OUTPUT);
+
+  gsmSerial.println("AT+CMGF=1"); 
+  Serial.println("System Ready. Monitoring for objects...");
+}
+
+void loop() {
+  while (gpsSerial.available() > 0) gps.encode(gpsSerial.read());
+
+  int front = readDistance(trigPins[0], echoPins[0]);
+  int left  = readDistance(trigPins[1], echoPins[1]);
+  int right = readDistance(trigPins[2], echoPins[2]);
+
+  // --- DETECTION LOGIC ---
+  if (front < safeDistance || left < safeDistance || right < safeDistance) {
+    
+    // 1. BUZZER ALERT (Tone works for both Active and Passive buzzers)
+    tone(buzzerPin, 1000); // 1kHz sound
+    
+    Serial.println("--- OBSTACLE DETECTED ---");
+    Serial.print("Front: "); Serial.print(front);
+    Serial.print("cm | Left: "); Serial.print(left);
+    Serial.print("cm | Right: "); Serial.print(right);
+    Serial.println("cm");
+
+    stopMoving();
+
+    // 2. SMS ALERT (Rate limited)
+    if (millis() - lastSmsTime > 30000) {
+      sendLocationSMS();
+      lastSmsTime = millis();
+    }
+    
+    delay(200); 
+    noTone(buzzerPin); // Stop buzzing briefly to create a pulse effect
+    delay(100);
+
+    // 3. NAVIGATION
+    if (left > right) turnLeft(); else turnRight();
+    delay(500); 
+    
+  } else {
+    // PATH CLEAR
+    noTone(buzzerPin); 
+    moveForward();
+  }
+}
+
+int readDistance(int trig, int echo) {
+  digitalWrite(trig, LOW); delayMicroseconds(2);
+  digitalWrite(trig, HIGH); delayMicroseconds(10);
+  digitalWrite(trig, LOW);
+  long duration = pulseIn(echo, HIGH, 25000);
+  int d = duration / 58;
+  return (d <= 0) ? 400 : d;
+}
+
+void sendLocationSMS() {
+  gsmSerial.println("AT+CMGS=\"+919042816744\""); 
+  delay(500);
+  gsmSerial.print("Obstacle Detected! View: https://google.com");
+  if (gps.location.isValid()) {
+    gsmSerial.print(gps.location.lat(), 6);
+    gsmSerial.print(",");
+    gsmSerial.print(gps.location.lng(), 6);
+  } else {
+    gsmSerial.print("GPS Signal Weak");
+  }
+  gsmSerial.write(26); 
+  Serial.println("SMS Alert Sent!");
+}
+
+void moveForward() {
+  digitalWrite(motorPins[0], HIGH);
+  digitalWrite(motorPins[2], HIGH);
+  digitalWrite(motorPins[1], LOW);
+  digitalWrite(motorPins[3], LOW);
+}
+
+void stopMoving() {
+  for(int i=0; i<4; i++) digitalWrite(motorPins[i], LOW);
+}
+
+void turnLeft() {
+  digitalWrite(motorPins[0], LOW);
+  digitalWrite(motorPins[2], HIGH);
+}
+
+void turnRight() {
+  digitalWrite(motorPins[0], HIGH);
+  digitalWrite(motorPins[2], LOW);
+}
